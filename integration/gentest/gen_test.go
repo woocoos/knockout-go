@@ -1,14 +1,15 @@
 package gentest
 
 import (
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/99designs/gqlgen/api"
 	"github.com/99designs/gqlgen/codegen/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/woocoos/knockout-go/codegen/gqlx"
-	"os"
-	"path/filepath"
-	"testing"
 )
 
 func TestGen(t *testing.T) {

@@ -292,7 +292,16 @@ func (s *TestSuite) TestDecimal() {
 		s.Require().Equal(float64(2), ret.Data.CreateUser.Money.InexactFloat64())
 		s.Run("decimal op", func() {
 			err := s.client.User.Update().AddMoney(decimal.NewFromFloat(12.12)).Where(user.Name("test")).Exec(context.Background())
-			s.NoError(err)
+			s.Require().NoError(err)
+			// REAL 列 SQL 加法读回验证: 读回旁路 ValueScanner(无 Round), 求和存在
+			// 1-2 ULP 概率性偏移, 使用容差断言: 11.123+12.12→23.243, 2+12.12→14.12
+			users, err := s.client.User.Query().Where(user.Name("test")).Order(user.ByID()).All(context.Background())
+			s.Require().NoError(err)
+			s.Require().Len(users, 2)
+			exp := []float64{23.243, 14.12}
+			for i, u := range users {
+				s.Require().InDelta(exp[i], u.Money.InexactFloat64(), 1e-9)
+			}
 		})
 	})
 	s.Run("validate", func() {
@@ -309,6 +318,63 @@ func (s *TestSuite) TestDecimal() {
 		}
 		s.Require().NoError(json.Unmarshal(w.Body.Bytes(), &ret))
 		s.Require().Contains(ret.Errors[0].Message, "value out of range")
+	})
+	// REAL 列的数值比较与排序验证: TEXT 列的字符串字典序与数值序不一致(如 '9.99' > '10'),
+	// REAL 列保证谓词与 ORDER BY 在数值域正确. 数据集参考旧定稿 sqlite numeric compare.
+	s.Run("gt lt", func() {
+		ctx := context.Background()
+		_, err := s.client.User.Delete().Exec(ctx)
+		s.Require().NoError(err)
+		low, high, mid := decimal.NewFromFloat(9.99), decimal.NewFromFloat(10.00), decimal.NewFromFloat(9.995)
+		a, err := s.client.User.Create().SetName("cmp-a").SetMoney(low).Save(ctx)
+		s.Require().NoError(err)
+		b, err := s.client.User.Create().SetName("cmp-b").SetMoney(high).Save(ctx)
+		s.Require().NoError(err)
+
+		gt, err := s.client.User.Query().Where(user.MoneyGT(mid)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{b.ID}, gt)
+		lt, err := s.client.User.Query().Where(user.MoneyLT(mid)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{a.ID}, lt)
+		gte, err := s.client.User.Query().Where(user.MoneyGTE(high)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{b.ID}, gte)
+		lte, err := s.client.User.Query().Where(user.MoneyLTE(low)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{a.ID}, lte)
+		eq, err := s.client.User.Query().Where(user.MoneyEQ(high)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{b.ID}, eq)
+		in, err := s.client.User.Query().Where(user.MoneyIn(low, high)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().ElementsMatch([]int{a.ID, b.ID}, in)
+		notIn, err := s.client.User.Query().Where(user.MoneyNotIn(low)).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{b.ID}, notIn)
+		// 排序: REAL 列原生数值序, TEXT 列字典序下会乱
+		asc, err := s.client.User.Query().Order(user.ByMoney()).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{a.ID, b.ID}, asc)
+		desc, err := s.client.User.Query().Order(user.ByMoney(sql.OrderDesc())).IDs(ctx)
+		s.Require().NoError(err)
+		s.Require().Equal([]int{b.ID, a.ID}, desc)
+	})
+	// SUM/AVG 聚合走 SQL double 域求和且读回旁路 ValueScanner(无 Round):
+	// 正确舍入的求和结果与十进制期望仍可能差 1 ULP(如 9.99+10 读回 19.990000000000002),
+	// 断言使用容差, decimal 类型扫描验证的是应用侧聚合取数路径.
+	s.Run("sum avg", func() {
+		ctx := context.Background()
+		var sums []*decimal.Decimal
+		err := s.client.User.Query().Aggregate(ent.Sum(user.FieldMoney)).Scan(ctx, &sums)
+		s.Require().NoError(err)
+		s.Require().Len(sums, 1)
+		s.Require().InDelta(19.99, sums[0].InexactFloat64(), 1e-9)
+		var means []*decimal.Decimal
+		err = s.client.User.Query().Aggregate(ent.Mean(user.FieldMoney)).Scan(ctx, &means)
+		s.Require().NoError(err)
+		s.Require().Len(means, 1)
+		s.Require().InDelta(9.995, means[0].InexactFloat64(), 1e-9)
 	})
 }
 
