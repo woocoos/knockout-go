@@ -360,7 +360,7 @@ web:
 	srv := web.New(web.WithConfiguration(cfg.Sub("web")),
 		web.WithMiddlewareNewFunc("graphql", gql.Middleware))
 	mock := graphql.ExecutableSchemaMock{
-		ComplexityFunc: func(typeName string, fieldName string, childComplexity int, args map[string]any) (int, bool) {
+		ComplexityFunc: func(ctx context.Context, typeName string, fieldName string, childComplexity int, args map[string]any) (int, bool) {
 			panic("mock out the Complexity method")
 		},
 		ExecFunc: func(ctx context.Context) graphql.ResponseHandler {
